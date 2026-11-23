@@ -26,7 +26,7 @@ int main(){
 	
 	GPTConfig config = gpt_config_default();
 	
-	//	init
+	// init
 	GPT model = {0};
 	gpt_build(&model, config, B, T, seed);
 	gpt_print_summary(&model);
