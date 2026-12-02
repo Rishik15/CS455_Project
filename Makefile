@@ -35,6 +35,14 @@ MPI_SRCS = \
     src/checkpoint.c \
     src/eval.c
 
+GPU_SRCS = \
+    src/model.c \
+    src/optimizer.c \
+    src/utils.c \
+    src/dataloader.c \
+    src/checkpoint.c \
+    src/eval.c
+
 
 
 train_serial: $(SERIAL_SRCS)
@@ -53,4 +61,9 @@ generate: sample/generate.c $(filter-out train/train_serial.c,$(SERIAL_SRCS))
 train_mpi: $(MPI_SRCS)
 	$(MPICC) $(CFLAGS) $(MPI_SRCS) -o train_mpi $(LDFLAGS)
 
-.PHONY: train_serial prep_data test_checkpoint generate train_mpi
+train_mpi_cuda: train/train_mpi_cuda.cu $(GPU_SRCS)
+	$(CC) $(CFLAGS) -c $(GPU_SRCS)
+	nvcc -O2 -Iinclude -ccbin mpicxx train/train_mpi_cuda.cu $(notdir $(GPU_SRCS:.c=.o)) -o train_mpi_cuda $(LDFLAGS)
+
+
+.PHONY: train_serial prep_data test_checkpoint generate train_mpi train_mpi_cuda
