@@ -66,19 +66,36 @@ Order: headers, `src/`, `src/cpu/` in forward-pass order, then `tools/`.
 
 ### `include/eval.h` and `src/eval.c`
 
-- **Purpose:** the validation loss at the end of a run: the mean loss over the first `VAL_BATCHES` (20) batches of `val.bin`. Forward passes only, so the weights are not changed.
-- **Used by:** `train/train_serial.c` and `train/train_mpi.c`, after the training loop and outside the training time.
+- **Purpose:** validation and test losses: the mean loss over fixed batches of `val.bin`. Forward passes only, so the weights are not changed.
+- **Used by:** all four trainers. Validation runs every `VAL_EVERY` (50) steps and after the last step; the test runs once at the end. Both are timed separately from training.
+- **Constants:** `VAL_BATCHES` (20) batches per validation, `TEST_BATCHES` (20) for the test, `VAL_EVERY` (50).
 - **Functions:**
 
 | Function | What it does | Notes |
 |---|---|---|
 | `eval_loss(model, val, batches, total_B, rank)` | resets `val` to the start of the file, runs `gpt_forward` on `batches` batches, returns the mean loss | each rank takes its share of every batch through `dataloader_next_MPI`; serial passes `total_B = B`, `rank = 0` |
+| `test_loss(model, val, total_B, rank)` | same over the `TEST_BATCHES` batches right after the validation batches | validation never sees these tokens, so this is the final test metric |
 
 - **Details that matter:**
-  - `val` must be built with the batch size the model was built for: `B` in serial, `local_B` in MPI.
-  - MPI: every rank calls `eval_loss`, then `MPI_Allreduce` (sum) divided by the number of ranks. Each rank averages over the same number of tokens, so this equals the serial number. It runs before the rank-0-only checkpoint block, since a collective after a rank-0-only `goto cleanup` would hang.
-  - The trainers print the loss and the forward-only tokens per second, which doubles as the inference speed measurement.
+  - `val` must be built with the batch size the model was built for: `B` in serial and CUDA, `local_B` in MPI.
+  - Validating every step would make a run many times longer: 20 forward-only batches cost several training steps.
+  - MPI: every rank calls `eval_loss`, then `MPI_Allreduce` (sum) divided by the number of ranks. Each rank averages over the same number of tokens, so this equals the serial number. `steps` is the same on every rank, so all ranks validate on the same steps. The test runs before the rank-0-only checkpoint block, since a collective after a rank-0-only `goto cleanup` would hang.
   - `eval.h` has an `extern "C"` guard so the CUDA versions can call it.
+
+### `include/metrics.h` and `src/metrics.c`
+
+- **Purpose:** one CSV per run in `data/metrics/<method>/`, the same columns in every version: `step, epoch, train_loss, val_loss, test_loss, train_time_s, val_time_s, epochs_per_s, tokens_per_s, procs`.
+- **Details that matter:**
+  - `val_loss` is empty on steps without a validation; the last row repeats the final step with `test_loss` filled in.
+  - `procs` is the number of MPI ranks (GPUs for MPI+CUDA), so runs with different process counts can be told apart for speedup graphs.
+  - `tools/plot_metrics.py` turns the CSVs into graphs in `data/plots/`; it skips runs that did not finish.
+
+### CUDA memory (`src/cuda/memory.cu`, `src/cuda/optimizer.cu`, `src/cpu/memory.c`)
+
+- `model.c` zeroes gradients and copies tokens in through two ops, `zero_fill` and `copy_tokens` (`include/ops.h`). The CPU versions are `memset`/`memcpy`; the CUDA versions are `cudaMemset`/`cudaMemcpy`. That keeps `model.c` the same for every version.
+- The CUDA trainers keep every model buffer in plain device memory (`cudaMalloc`), not `cudaMallocManaged`: on this Maxwell GPU, managed memory the CPU touches is copied back and forth around every kernel launch.
+- `src/cuda/optimizer.cu` is AdamW as a kernel, with the same API and math as `src/optimizer.c`. The CUDA builds use it instead of `src/optimizer.c`.
+- Checkpoints copy the weights to the host first. MPI+CUDA copies the gradients to pinned host memory for `MPI_Allreduce` (Open MPI here is not CUDA-aware) and back.
 
 ### `include/model.h`
 
@@ -428,5 +445,6 @@ Results from running the code during development:
 | one forward+backward over 256 tokens | about 0.8 s, single-threaded, `-O2` |
 | dataloader over `train.bin`, `B = 32`, `T = 256` | 610 batches per pass; every input matches the file and every target is the next token, including the wrap back to the start |
 | validation, `B = 8`, `T = 64`, after 6 steps | val loss 7.530832 for serial, MPI with 2 ranks and MPI with 4 ranks; running it twice gives the same number |
+| CUDA and MPI+CUDA trainers, run on the CPU one thread at a time (`B = 8`, `T = 64`, 6 steps; not on a real GPU) | same train, val and test losses as serial at every step; weights within 3e-5 of serial; no host access to device memory |
 
 `tests/test_ops.c` is still empty; the repeatable version of these checks goes there.
