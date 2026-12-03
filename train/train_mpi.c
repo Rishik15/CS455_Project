@@ -13,6 +13,7 @@
 #include "config.h"
 #include "dataloader.h"
 #include "eval.h"
+#include "metrics.h"
 #include "model.h"
 #include "optimizer.h"
 #include "utils.h"
@@ -52,6 +53,7 @@ int main(int argc, char **argv) {
     const uint64_t seed = 0xbad;
     const float weight_decay = 0.01f, epsilon = 1e-8f;
     int status = EXIT_FAILURE;
+    FILE *csv = NULL;
 
 
     /*
@@ -79,7 +81,7 @@ int main(int argc, char **argv) {
     if (my_rank == MASTER) {
         if (started_at == (time_t)-1 || !localtime_r(&started_at, &local_start) ||
             !strftime(run_dir, sizeof(run_dir),
-                      "checkpoints/MPI-%Y%m%d-%H%M%S-XXXXXX", &local_start)) {
+                      "checkpoints/mpi-%Y%m%d-%H%M%S-XXXXXX", &local_start)) {
             fprintf(stderr, "Could not determine the run start time.\n");
             exit_early = 1;
             goto early_exit;
@@ -99,6 +101,11 @@ int main(int argc, char **argv) {
             goto early_exit;
             }
         printf("Run directory: %s\n", run_dir);
+        csv = metrics_open("mpi", run_dir, num_procs);
+        if (csv == NULL) {
+            fprintf(stderr, "Could not create the metrics file.\n");
+            exit_early = 1;
+        }
     }
 
 early_exit:
@@ -110,6 +117,9 @@ early_exit:
 
     GPT model = {0};
     gpt_build(&model, gpt_config_default(), local_B, T, seed);
+    // every rank builds the same weights from the seed, but box2's math library differs from the
+    // other nodes', so use rank 0's weights everywhere to be sure all ranks start identical
+    MPI_Bcast(model.params_memory, (int)model.num_parameters, MPI_FLOAT, MASTER, MPI_COMM_WORLD);
     AdamW optimizer = {0};
     adamw_init(&optimizer, model.num_parameters, weight_decay, epsilon);
     DataLoader loader = {0};
@@ -119,21 +129,21 @@ early_exit:
 
     if (my_rank == MASTER) {
         gpt_print_summary(&model);
-        printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps\n",
-               B, T, learning_rate, loader.num_tokens, max_steps);
+        printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps, validation every %d steps\n",
+               B, T, learning_rate, loader.num_tokens, max_steps, VAL_EVERY);
     }
 
-    int steps = 0;
-    float loss = 0;
+    int steps = 0, val_runs = 0;
+    float loss = 0, val_loss = 0;
+    double train_time = 0, val_time = 0;  // validation is timed separately from training
     int flag;
     int local_flag;
-
-    MPI_Barrier(MPI_COMM_WORLD);
-    double start = time_seconds();
 
     do {
         local_flag = 0;
         flag = 0;
+        MPI_Barrier(MPI_COMM_WORLD);
+        double step_start = time_seconds();
         dataloader_next_MPI(&loader, B, my_rank);
         loss = gpt_forward(&model, loader.inputs, loader.targets, local_B, T);
 
@@ -150,6 +160,10 @@ early_exit:
             goto cleanup;
         }
 
+        // every rank has the same number of tokens, so the average of the losses is the batch loss serial reports
+        MPI_Allreduce(MPI_IN_PLACE, &loss, 1, MPI_FLOAT, MPI_SUM, MPI_COMM_WORLD);
+        loss /= num_procs;
+
         gpt_zero_grad(&model);
         gpt_backward(&model);
 
@@ -159,25 +173,41 @@ early_exit:
         adamw_update(&optimizer, model.grads_memory, model.params_memory, learning_rate);
 
         steps++;
-        if (my_rank==MASTER){
-            printf("Step %d | Loss: %.6f | Elapsed: %.3fs\n", steps, loss, time_seconds() - start);
+        train_time += time_seconds() - step_start;
+
+        // validate every VAL_EVERY steps and after the last step. steps is the same on every
+        // rank, so all ranks take this branch together. Each rank evaluates its share of the
+        // same batches serial uses.
+        val_loss = NAN;
+        if (steps % VAL_EVERY == 0 || steps == max_steps) {
+            MPI_Barrier(MPI_COMM_WORLD);
+            double val_start = time_seconds();
+            float local_val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, my_rank);
+            MPI_Allreduce(&local_val_loss, &val_loss, 1, MPI_FLOAT, MPI_SUM, MPI_COMM_WORLD);
+            val_loss /= num_procs;
+            val_time += time_seconds() - val_start;
+            val_runs++;
+        }
+
+        if (my_rank == MASTER) {
+            metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                          loss, val_loss, NAN, train_time, val_time);
+            printf("Step %d | Loss: %.6f | Train time: %.3fs", steps, loss, train_time);
+            if (!isnan(val_loss)) printf(" | Val loss: %.6f", val_loss);
+            printf("\n");
         }
 
     } while (steps<max_steps);
-    double elapsed = time_seconds() - start;
 
-    // validation: each rank evaluates its share of the same batches serial uses,
-    // timed separately so it isn't counted as training time. It must run on every
-    // rank before the MASTER-only block below, which can goto cleanup.
+    // final test metric on batches validation never used.
+    // It must run on every rank before the MASTER-only block below, which can goto cleanup.
     MPI_Barrier(MPI_COMM_WORLD);
-    double val_start = time_seconds();
-    float local_val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, my_rank);
-    float val_loss = 0;
-    // every rank averages over the same number of tokens, so sum / num_procs is the full average.
-    // the allreduce waits for the slowest rank, so val_elapsed covers it.
-    MPI_Allreduce(&local_val_loss, &val_loss, 1, MPI_FLOAT, MPI_SUM, MPI_COMM_WORLD);
-    val_loss /= num_procs;
-    double val_elapsed = time_seconds() - val_start;
+    double test_start = time_seconds();
+    float local_test_loss = test_loss(&model, &val_loader, B, my_rank);
+    float final_test_loss = 0;
+    MPI_Allreduce(&local_test_loss, &final_test_loss, 1, MPI_FLOAT, MPI_SUM, MPI_COMM_WORLD);
+    final_test_loss /= num_procs;
+    double test_time = time_seconds() - test_start;
 
     if (my_rank == MASTER) {
         for (size_t i = 0; i < model.num_parameters; i++) {
@@ -186,17 +216,21 @@ early_exit:
                 goto cleanup;
             }
         }
-
         if (checkpoint_save(checkpoint_path, &model)) goto cleanup;
+        metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                      loss, val_loss, final_test_loss, train_time, val_time);
         printf("Saved weights: %s\n", checkpoint_path);
-        printf("Completed %d steps in %.3fs (%.1f tokens/s). Final batch loss: %.6f\n",
-               steps, elapsed, (double)steps * B * T / elapsed, loss);
-        printf("Validation: loss %.6f over %d tokens in %.3fs (%.1f tokens/s)\n",
-               val_loss, VAL_BATCHES * B * T, val_elapsed, (double)VAL_BATCHES * B * T / val_elapsed);
+        printf("Completed %d steps in %.3fs training time (%.1f tokens/s). Final batch loss: %.6f\n",
+               steps, train_time, (double)steps * B * T / train_time, loss);
+        printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs\n",
+               val_loss, val_runs, VAL_BATCHES * B * T, val_time);
+        printf("Test: loss %.6f over %d tokens in %.3fs\n",
+               final_test_loss, TEST_BATCHES * B * T, test_time);
     }
     status = EXIT_SUCCESS;
 
 cleanup:
+    if (csv) fclose(csv);
     dataloader_free(&loader);
     dataloader_free(&val_loader);
     adamw_free(&optimizer);

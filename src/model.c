@@ -331,7 +331,7 @@ float gpt_forward(GPT *model, const int *inputs, const int *targets, int B, int 
     check_tokens(inputs, BT, V);
     model->B = B;
     model->T = T;
-    memcpy(model->inputs, inputs, BT * sizeof(int));
+    copy_tokens(model->inputs, inputs, BT);
     encoder_forward(a->encoded, model->inputs, w->wte, w->wpe, B, T, C);
     for (int l = 0; l < L; l++) {
         const float *residual = l == 0 ? a->encoded : a->residual3 + (size_t)(l - 1) * BTC;
@@ -346,7 +346,7 @@ float gpt_forward(GPT *model, const int *inputs, const int *targets, int B, int 
         return -1.0f;
     }
     check_tokens(targets, BT, V);
-    memcpy(model->targets, targets, BT * sizeof(int));
+    copy_tokens(model->targets, targets, BT);
     model->mean_loss = crossentropy_forward(a->probs, a->losses, a->logits,
                                             model->targets, B, T, V);
     return model->mean_loss;
@@ -357,7 +357,7 @@ float gpt_forward(GPT *model, const int *inputs, const int *targets, int B, int 
  * Parameter gradients accumulate (+=), so they are cleared once per step.
  */
 void gpt_zero_grad(GPT *model) {
-    memset(model->grads_memory, 0, model->num_parameters * sizeof(float));
+    zero_fill(model->grads_memory, model->num_parameters);
 }
 
 /*
@@ -405,7 +405,7 @@ void gpt_backward(GPT *model) {
     if (!model->has_targets) {
         fatal("gpt_backward needs a gpt_forward call with targets first");
     }
-    memset(model->grads_acts_memory, 0, model->num_activations * sizeof(float));
+    zero_fill(model->grads_acts_memory, model->num_activations);
     crossentropy_backward(g->logits, a->probs, model->targets, B, T, V);
     matmul_backward(g->lnf, dw->wte, NULL, g->logits, a->lnf, w->wte, B, T, C, V);
     layernorm_backward(g->residual3 + last, dw->lnfw, dw->lnfb, g->lnf, a->residual3 + last,

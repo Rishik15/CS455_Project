@@ -28,12 +28,22 @@ make prep_data
 ./prep_data
 ```
 
-## Run the serial training session (30 minute budget, batch 32, sequence 256, learning rate 0.001)`
-## budget can be changed in train/train-serial
+## Train
+
+One command builds, trains and plots any version (batch 32, sequence 256, 500 steps):
+
 ```sh
-make train_serial
-./train_serial
+./run.sh serial      # or: cuda, mpi, mpi-cuda
 ```
+
+MPI runs take `NP=<ranks>` and `HOSTFILE=<path>`. `mpi-cuda` puts one rank on each machine.
+On the cluster, build and launch from box2 (nvcc only works there) and list box2 first in the hostfile:
+
+```sh
+NP=4 HOSTFILE=~/hosts.4 ./run.sh mpi-cuda
+```
+
+Each run writes a CSV to `data/metrics/<version>/` and graphs to `data/plots/`.
 
 Each run automatically creates `checkpoints/serial-YYYYMMDD-HHMMSS-XXXXXX/`
 using its local start date and time, with a unique suffix to prevent collisions.

@@ -14,8 +14,16 @@
 extern "C" {
 #endif
 
-/* Batches evaluated at the end of every run, the same in every version. */
+/* Batches in each validation, the same in every version. */
 #define VAL_BATCHES 20
+
+/* Validate every VAL_EVERY steps and after the last step. Each validation costs
+ * about as much as several training steps, so validating every step would make
+ * a run many times longer. */
+#define VAL_EVERY 50
+
+/* Batches of the final test, taken from val.bin right after the VAL_BATCHES used for validation. */
+#define TEST_BATCHES 20
 
 /*
  * Moves val back to the start of the file and returns the mean loss over its
@@ -25,6 +33,13 @@ extern "C" {
  * size the model was built for (B, or local_B under MPI).
  */
 float eval_loss(GPT *model, DataLoader *val, int batches, int total_B, int rank);
+
+/*
+ * Same as eval_loss, but over the TEST_BATCHES batches that come after the
+ * first VAL_BATCHES of val.bin. Those tokens are never used for
+ * validation, so this is the final test metric.
+ */
+float test_loss(GPT *model, DataLoader *val, int total_B, int rank);
 
 #ifdef __cplusplus
 }

@@ -14,6 +14,7 @@ extern "C" {
 #include "config.h"
 #include "dataloader.h"
 #include "eval.h"
+#include "metrics.h"
 #include "model.h"
 #include "optimizer.h"
 #include "utils.h"
@@ -24,6 +25,8 @@ extern "C" {
 #include "../src/cuda/layernorm.cu"
 #include "../src/cuda/matmul.cu"
 #include "../src/cuda/residual.cu"
+#include "../src/cuda/memory.cu"
+#include "../src/cuda/optimizer.cu"
 }
 
 static void check(cudaError_t err, const char *what) {
@@ -38,34 +41,41 @@ static void cuda_sync(const char *what) {
     check(cudaDeviceSynchronize(), what);
 }
 
-static float *to_managed(float *host, size_t n, float **fields, int count) {
+/*
+ * Moves one of the model's host buffers to GPU memory: copies it, points the
+ * tensor fields at the same offsets in the copy, and frees the host buffer.
+ * Plain device memory, not cudaMallocManaged: on this Maxwell GPU, managed
+ * memory the CPU touches is copied back and forth around every kernel launch.
+ */
+static float *to_device(float *host, size_t n, float **fields, int count) {
     float *dev;
-    check(cudaMallocManaged(&dev, n * sizeof(float)), "cudaMallocManaged");
-    memcpy(dev, host, n * sizeof(float));
+    check(cudaMalloc((void **)&dev, n * sizeof(float)), "cudaMalloc");
+    check(cudaMemcpy(dev, host, n * sizeof(float), cudaMemcpyHostToDevice), "copy to GPU");
     for (int i = 0; i < count; i++) fields[i] = dev + (fields[i] - host);
     free(host);
     return dev;
 }
 
-static int *to_pinned(int *host, size_t n) {
+/* Same for the token buffers, which gpt_forward fills with copy_tokens. */
+static int *tokens_to_device(int *host, size_t n) {
     int *dev;
-    check(cudaMallocHost(&dev, n * sizeof(int)), "cudaMallocHost");
+    check(cudaMalloc((void **)&dev, n * sizeof(int)), "cudaMalloc");
     free(host);
     return dev;
 }
 
 static void model_to_cuda(GPT *m) {
     size_t tokens = (size_t)m->max_batch * m->max_seq;
-    m->params_memory = to_managed(m->params_memory, m->num_parameters,
-                                  (float **)&m->params, NUM_PARAM_TENSORS);
-    m->grads_memory = to_managed(m->grads_memory, m->num_parameters,
-                                 (float **)&m->grads, NUM_PARAM_TENSORS);
-    m->acts_memory = to_managed(m->acts_memory, m->num_activations,
-                                (float **)&m->acts, NUM_ACT_TENSORS);
-    m->grads_acts_memory = to_managed(m->grads_acts_memory, m->num_activations,
-                                      (float **)&m->grads_acts, NUM_ACT_TENSORS);
-    m->inputs = to_pinned(m->inputs, tokens);
-    m->targets = to_pinned(m->targets, tokens);
+    m->params_memory = to_device(m->params_memory, m->num_parameters,
+                                 (float **)&m->params, NUM_PARAM_TENSORS);
+    m->grads_memory = to_device(m->grads_memory, m->num_parameters,
+                                (float **)&m->grads, NUM_PARAM_TENSORS);
+    m->acts_memory = to_device(m->acts_memory, m->num_activations,
+                               (float **)&m->acts, NUM_ACT_TENSORS);
+    m->grads_acts_memory = to_device(m->grads_acts_memory, m->num_activations,
+                                     (float **)&m->grads_acts, NUM_ACT_TENSORS);
+    m->inputs = tokens_to_device(m->inputs, tokens);
+    m->targets = tokens_to_device(m->targets, tokens);
 }
 
 static void model_free_cuda(GPT *m) {
@@ -73,9 +83,32 @@ static void model_free_cuda(GPT *m) {
     cudaFree(m->grads_memory);
     cudaFree(m->acts_memory);
     cudaFree(m->grads_acts_memory);
-    cudaFreeHost(m->inputs);
-    cudaFreeHost(m->targets);
+    cudaFree(m->inputs);
+    cudaFree(m->targets);
     memset(m, 0, sizeof(*m));
+}
+
+/* Copies the weights to the host, checks they are finite, and saves them. Returns 0 on success. */
+static int save_checkpoint(const char *path, const GPT *m) {
+    float *host = (float *)malloc(m->num_parameters * sizeof(float));
+    if (host == NULL) return -1;
+    check(cudaMemcpy(host, m->params_memory, m->num_parameters * sizeof(float),
+                     cudaMemcpyDeviceToHost), "copy weights to host");
+    int failed = 0;
+    for (size_t i = 0; i < m->num_parameters; i++) {
+        if (!isfinite(host[i])) {
+            fprintf(stderr, "Non-finite parameter after update; checkpoint not saved.\n");
+            failed = 1;
+            break;
+        }
+    }
+    if (!failed) {
+        GPT view = *m;  // the same model, pointing at the host copy of the weights
+        view.params_memory = host;
+        failed = checkpoint_save(path, &view) != 0;
+    }
+    free(host);
+    return failed ? -1 : 0;
 }
 
 static int make_directory(const char *path) {
@@ -108,6 +141,7 @@ int main(void) {
     const uint64_t seed = 0xbad;
     const float weight_decay = 0.01f, epsilon = 1e-8f;
     int status = EXIT_FAILURE;
+    FILE *csv = NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     cudaDeviceProp prop;
@@ -147,13 +181,18 @@ int main(void) {
     dataloader_init(&loader, "data/train.bin", B, T);
     DataLoader val_loader = {0};
     dataloader_init(&val_loader, "data/val.bin", B, T);
-    printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps, validation every step\n",
-           B, T, learning_rate, loader.num_tokens, max_steps);
+    // declared before the first goto: nvcc is C++, which does not allow jumping over initialized variables
+    int steps = 0, val_runs = 0;
+    float loss = 0, val_loss = 0, final_test_loss = 0;
+    double train_time = 0, val_time = 0, test_time = 0, test_start = 0;
+    csv = metrics_open("cuda", run_dir, 1);
+    if (csv == NULL) {
+        fprintf(stderr, "Could not create the metrics file.\n");
+        goto cleanup;
+    }
+    printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps, validation every %d steps\n",
+           B, T, learning_rate, loader.num_tokens, max_steps, VAL_EVERY);
 
-    int steps = 0;
-    float loss = 0, val_loss = 0;
-    double train_time = 0, val_time = 0;
-    double start = time_seconds();
     do {
         double step_start = time_seconds();
         dataloader_next(&loader);
@@ -167,36 +206,44 @@ int main(void) {
         gpt_backward(&model);
         cuda_sync("backward");
         adamw_update(&optimizer, model.grads_memory, model.params_memory, learning_rate);
+        cuda_sync("update");  // wait for the GPU before reading the clock
         steps++;
         train_time += time_seconds() - step_start;
 
-        double val_start = time_seconds();
-        val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, 0);
-        cuda_sync("validation");
-        val_time += time_seconds() - val_start;
-        if (!isfinite(val_loss)) {
-            fprintf(stderr, "Non-finite validation loss at step %d; checkpoint not saved.\n", steps);
-            goto cleanup;
+        // validate every VAL_EVERY steps and after the last step
+        val_loss = NAN;
+        if (steps % VAL_EVERY == 0 || steps == max_steps) {
+            double val_start = time_seconds();
+            val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, 0);
+            cuda_sync("validation");
+            val_time += time_seconds() - val_start;
+            val_runs++;
         }
-        printf("Step %d | Loss: %.6f | Val loss: %.6f | Elapsed: %.3fs\n",
-               steps, loss, val_loss, time_seconds() - start);
+        metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                      loss, val_loss, NAN, train_time, val_time);
+        printf("Step %d | Loss: %.6f | Train time: %.3fs", steps, loss, train_time);
+        if (!isnan(val_loss)) printf(" | Val loss: %.6f", val_loss);
+        printf("\n");
     } while (steps < max_steps);
 
-    for (size_t i = 0; i < model.num_parameters; i++) {
-        if (!isfinite(model.params_memory[i])) {
-            fprintf(stderr, "Non-finite parameter after update; checkpoint not saved.\n");
-            goto cleanup;
-        }
-    }
-    if (checkpoint_save(checkpoint_path, &model)) goto cleanup;
+    // final test metric on batches validation never used
+    test_start = time_seconds();
+    final_test_loss = test_loss(&model, &val_loader, B, 0);
+    cuda_sync("test");
+    test_time = time_seconds() - test_start;
+    if (save_checkpoint(checkpoint_path, &model)) goto cleanup;
+    metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                  loss, val_loss, final_test_loss, train_time, val_time);
     printf("Saved weights: %s\n", checkpoint_path);
     printf("Completed %d steps in %.3fs training time (%.1f tokens/s). Final batch loss: %.6f\n",
            steps, train_time, (double)steps * B * T / train_time, loss);
-    printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs (%.1f tokens/s)\n",
-           val_loss, steps, VAL_BATCHES * B * T, val_time,
-           (double)steps * VAL_BATCHES * B * T / val_time);
+    printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs\n",
+           val_loss, val_runs, VAL_BATCHES * B * T, val_time);
+    printf("Test: loss %.6f over %d tokens in %.3fs\n",
+           final_test_loss, TEST_BATCHES * B * T, test_time);
     status = EXIT_SUCCESS;
 cleanup:
+    if (csv) fclose(csv);
     dataloader_free(&loader);
     dataloader_free(&val_loader);
     adamw_free(&optimizer);
