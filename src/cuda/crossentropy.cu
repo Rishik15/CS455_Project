@@ -26,7 +26,8 @@ __global__ void crossentropy_forward_kernel(float *probs, float *losses, const f
     }
     float inv = 1.0f / sum;
     for (int v = 0; v < V; v++) p[v] *= inv;
-    losses[i] = -logf(p[targets[i]]);
+    // same as the CPU: -log(p) would be infinite once p[target] underflows to 0
+    losses[i] = maxv - z[targets[i]] + logf(sum);
 }
 
 /* crossentropy_sum_kernel: a single thread adds the N losses into *total. */
@@ -57,12 +58,11 @@ float crossentropy_forward(float *probs, float *losses, const float *logits,
                            const int *targets, int B, int T, int V) {
     size_t N = (size_t)B * T;
     crossentropy_forward_kernel<<<blocks(N), BLOCK>>>(probs, losses, logits, targets, N, V);
-    float *d_total;
-    cudaMalloc(&d_total, sizeof(float));
+    static float *d_total = NULL;  // allocated on the first call and reused, not once per call
+    if (d_total == NULL) cudaMalloc((void **)&d_total, sizeof(float));
     crossentropy_sum_kernel<<<1, 1>>>(d_total, losses, N);
     float total;
     cudaMemcpy(&total, d_total, sizeof(float), cudaMemcpyDeviceToHost);
-    cudaFree(d_total);
     return total / N;
 }
 

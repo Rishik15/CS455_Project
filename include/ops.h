@@ -66,4 +66,10 @@ float crossentropy_forward(float *probs, float *losses, const float *logits,
 void crossentropy_backward(float *dlogits, const float *probs, const int *targets,
                            int B, int T, int V);
 
+/* Sets n floats to zero. The CUDA version works on GPU memory. */
+void zero_fill(float *x, size_t n);
+
+/* Copies n token ids from host memory into the model's token buffer (on the GPU for CUDA). */
+void copy_tokens(int *dst, const int *src, size_t n);
+
 #endif

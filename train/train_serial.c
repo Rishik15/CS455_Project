@@ -82,15 +82,15 @@ int main(void) {
     dataloader_init(&loader, "data/train.bin", B, T);
     DataLoader val_loader = {0};
     dataloader_init(&val_loader, "data/val.bin", B, T);
-    csv = metrics_open("serial", run_dir);
+    csv = metrics_open("serial", run_dir, 1);
     if (csv == NULL) {
         fprintf(stderr, "Could not create the metrics file.\n");
         goto cleanup;
     }
-    printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps, validation every step\n",
-               B, T, learning_rate, loader.num_tokens, max_steps);
+    printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps, validation every %d steps\n",
+               B, T, learning_rate, loader.num_tokens, max_steps, VAL_EVERY);
 
-    int steps = 0;
+    int steps = 0, val_runs = 0;
     float loss = 0, val_loss = 0;
     double train_time = 0, val_time = 0;  // validation is timed separately from training
     do {
@@ -107,19 +107,31 @@ int main(void) {
         steps++;
         train_time += time_seconds() - step_start;
 
-        double val_start = time_seconds();
-        val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, 0);
-        val_time += time_seconds() - val_start;
+        // validate every VAL_EVERY steps and after the last step
+        val_loss = NAN;
+        if (steps % VAL_EVERY == 0 || steps == max_steps) {
+            double val_start = time_seconds();
+            val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, 0);
+            val_time += time_seconds() - val_start;
+            val_runs++;
+        }
         metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
                       loss, val_loss, NAN, train_time, val_time);
-        printf("Step %d | Loss: %.6f | Val loss: %.6f | Train time: %.3fs\n",
-               steps, loss, val_loss, train_time);
+        printf("Step %d | Loss: %.6f | Train time: %.3fs", steps, loss, train_time);
+        if (!isnan(val_loss)) printf(" | Val loss: %.6f", val_loss);
+        printf("\n");
     } while (steps < max_steps);
 
-    // final test metric on batches the per-step validation never used
+    // final test metric on batches validation never used
     double test_start = time_seconds();
     float final_test_loss = test_loss(&model, &val_loader, B, 0);
     double test_time = time_seconds() - test_start;
+    for (size_t i = 0; i < model.num_parameters; i++) {
+        if (!isfinite(model.params_memory[i])) {
+            fprintf(stderr, "Non-finite parameter after update; checkpoint not saved.\n");
+            goto cleanup;
+        }
+    }
     if (checkpoint_save(checkpoint_path, &model)) goto cleanup;
     metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
                   loss, val_loss, final_test_loss, train_time, val_time);
@@ -127,7 +139,7 @@ int main(void) {
     printf("Completed %d steps in %.3fs training time (%.1f tokens/s). Final batch loss: %.6f\n",
            steps, train_time, (double)steps * B * T / train_time, loss);
     printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs\n",
-           val_loss, steps, VAL_BATCHES * B * T, val_time);
+           val_loss, val_runs, VAL_BATCHES * B * T, val_time);
     printf("Test: loss %.6f over %d tokens in %.3fs\n",
            final_test_loss, TEST_BATCHES * B * T, test_time);
     status = EXIT_SUCCESS;
