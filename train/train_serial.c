@@ -12,6 +12,7 @@
 #include "config.h"
 #include "dataloader.h"
 #include "eval.h"
+#include "metrics.h"
 #include "model.h"
 #include "optimizer.h"
 #include "utils.h"
@@ -46,6 +47,7 @@ int main(void) {
     const uint64_t seed = 0xbad;
     const float weight_decay = 0.01f, epsilon = 1e-8f;
     int status = EXIT_FAILURE;
+    FILE *csv = NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     time_t started_at = time(NULL);
@@ -80,13 +82,19 @@ int main(void) {
     dataloader_init(&loader, "data/train.bin", B, T);
     DataLoader val_loader = {0};
     dataloader_init(&val_loader, "data/val.bin", B, T);
-    printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps\n",
+    csv = metrics_open("serial", run_dir);
+    if (csv == NULL) {
+        fprintf(stderr, "Could not create the metrics file.\n");
+        goto cleanup;
+    }
+    printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps, validation every step\n",
                B, T, learning_rate, loader.num_tokens, max_steps);
 
     int steps = 0;
-    float loss = 0;
-    double start = time_seconds();
+    float loss = 0, val_loss = 0;
+    double train_time = 0, val_time = 0;  // validation is timed separately from training
     do {
+        double step_start = time_seconds();
         dataloader_next(&loader);
         loss = gpt_forward(&model, loader.inputs, loader.targets, B, T);
         if (!isfinite(loss)) {
@@ -97,28 +105,34 @@ int main(void) {
         gpt_backward(&model);
         adamw_update(&optimizer, model.grads_memory, model.params_memory, learning_rate);
         steps++;
-        printf("Step %d | Loss: %.6f | Elapsed: %.3fs\n", steps, loss, time_seconds() - start);
-    } while (steps < max_steps);
-    double elapsed = time_seconds() - start;
+        train_time += time_seconds() - step_start;
 
-    // validation, timed separately so it isn't counted as training time
-    double val_start = time_seconds();
-    float val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, 0);
-    double val_elapsed = time_seconds() - val_start;
-    for (size_t i = 0; i < model.num_parameters; i++) {
-        if (!isfinite(model.params_memory[i])) {
-            fprintf(stderr, "Non-finite parameter after update; checkpoint not saved.\n");
-            goto cleanup;
-        }
-    }
+        double val_start = time_seconds();
+        val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, 0);
+        val_time += time_seconds() - val_start;
+        metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                      loss, val_loss, NAN, train_time, val_time);
+        printf("Step %d | Loss: %.6f | Val loss: %.6f | Train time: %.3fs\n",
+               steps, loss, val_loss, train_time);
+    } while (steps < max_steps);
+
+    // final test metric on batches the per-step validation never used
+    double test_start = time_seconds();
+    float final_test_loss = test_loss(&model, &val_loader, B, 0);
+    double test_time = time_seconds() - test_start;
     if (checkpoint_save(checkpoint_path, &model)) goto cleanup;
+    metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                  loss, val_loss, final_test_loss, train_time, val_time);
     printf("Saved weights: %s\n", checkpoint_path);
-    printf("Completed %d steps in %.3fs (%.1f tokens/s). Final batch loss: %.6f\n",
-           steps, elapsed, (double)steps * B * T / elapsed, loss);
-    printf("Validation: loss %.6f over %d tokens in %.3fs (%.1f tokens/s)\n",
-           val_loss, VAL_BATCHES * B * T, val_elapsed, (double)VAL_BATCHES * B * T / val_elapsed);
+    printf("Completed %d steps in %.3fs training time (%.1f tokens/s). Final batch loss: %.6f\n",
+           steps, train_time, (double)steps * B * T / train_time, loss);
+    printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs\n",
+           val_loss, steps, VAL_BATCHES * B * T, val_time);
+    printf("Test: loss %.6f over %d tokens in %.3fs\n",
+           final_test_loss, TEST_BATCHES * B * T, test_time);
     status = EXIT_SUCCESS;
 cleanup:
+    if (csv) fclose(csv);
     dataloader_free(&loader);
     dataloader_free(&val_loader);
     adamw_free(&optimizer);

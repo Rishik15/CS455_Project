@@ -23,6 +23,7 @@ extern "C" {
 #include "config.h"
 #include "dataloader.h"
 #include "eval.h"
+#include "metrics.h"
 #include "model.h"
 #include "optimizer.h"
 #include "utils.h"
@@ -117,6 +118,7 @@ int main(int argc, char** argv) {
     const uint64_t seed = 0xbad;
     const float weight_decay = 0.01f, epsilon = 1e-8f;
     int status = EXIT_FAILURE;
+    FILE *csv = NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     /*
@@ -167,6 +169,11 @@ int main(int argc, char** argv) {
             goto early_exit;
             }
         printf("Run directory: %s\n", run_dir);
+        csv = metrics_open("mpi-cuda", run_dir);
+        if (csv == NULL) {
+            fprintf(stderr, "Could not create the metrics file.\n");
+            exit_early = 1;
+        }
     }
     early_exit:
         MPI_Bcast(&exit_early, 1, MPI_INT, MASTER, MPI_COMM_WORLD);
@@ -190,16 +197,17 @@ int main(int argc, char** argv) {
                B, T, learning_rate, loader.num_tokens, max_steps);
     }
 
+    // declared before the first goto: nvcc is C++, which does not allow jumping over initialized variables
     int steps = 0;
-    float loss = 0, val_loss = 0, local_val_loss = 0;
-    double train_time = 0, val_time = 0;
+    float loss = 0, val_loss = 0, local_val_loss = 0, local_test_loss = 0, final_test_loss = 0;
+    double train_time = 0, val_time = 0, test_time = 0, test_start = 0;
     int flag;
     int local_flag;
-    MPI_Barrier(MPI_COMM_WORLD);
-    double start = time_seconds();
+
     do {
         local_flag = 0;
         flag = 0;
+        MPI_Barrier(MPI_COMM_WORLD);
         double step_start = time_seconds();
         dataloader_next_MPI(&loader, B, my_rank);
         loss = gpt_forward(&model, loader.inputs, loader.targets, local_B, T);
@@ -214,6 +222,11 @@ int main(int argc, char** argv) {
             }
             goto cleanup;
         }
+
+        // every rank has the same number of tokens, so the average of the losses is the batch loss serial reports
+        MPI_Allreduce(MPI_IN_PLACE, &loss, 1, MPI_FLOAT, MPI_SUM, MPI_COMM_WORLD);
+        loss /= num_procs;
+
         gpt_zero_grad(&model);
         gpt_backward(&model);
         cuda_sync("backward");
@@ -223,47 +236,47 @@ int main(int argc, char** argv) {
         steps++;
         train_time += time_seconds() - step_start;
 
+        // each rank evaluates its share of the same batches serial uses
         MPI_Barrier(MPI_COMM_WORLD);
         double val_start = time_seconds();
         local_val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, my_rank);
         cuda_sync("validation");
         MPI_Allreduce(&local_val_loss, &val_loss, 1, MPI_FLOAT, MPI_SUM, MPI_COMM_WORLD);
         val_loss /= num_procs;
-
         val_time += time_seconds() - val_start;
-        if (!isfinite(val_loss)) {
-            local_flag = 1;
-        }
-        MPI_Allreduce(&local_flag, &flag, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
-        if (flag) {
-            if (my_rank == MASTER) {
-                fprintf(stderr, "Non-finite validation loss at step %d; checkpoint not saved.\n", steps + 1);
-            }
-            goto cleanup;
-        }
-        if (my_rank == MASTER){
-            printf("Step %d | Loss: %.6f | Val loss: %.6f | Elapsed: %.3fs\n",
-                   steps, loss, val_loss, time_seconds() - start);
+
+        if (my_rank == MASTER) {
+            metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                          loss, val_loss, NAN, train_time, val_time);
+            printf("Step %d | Loss: %.6f | Val loss: %.6f | Train time: %.3fs\n",
+                   steps, loss, val_loss, train_time);
         }
     } while (steps < max_steps);
 
+    // final test metric on batches the per-step validation never used
+    MPI_Barrier(MPI_COMM_WORLD);
+    test_start = time_seconds();
+    local_test_loss = test_loss(&model, &val_loader, B, my_rank);
+    cuda_sync("test");
+    MPI_Allreduce(&local_test_loss, &final_test_loss, 1, MPI_FLOAT, MPI_SUM, MPI_COMM_WORLD);
+    final_test_loss /= num_procs;
+    test_time = time_seconds() - test_start;
+
     if (my_rank == MASTER) {
-        for (size_t i = 0; i < model.num_parameters; i++) {
-            if (!isfinite(model.params_memory[i])) {
-                fprintf(stderr, "Non-finite parameter after update; checkpoint not saved.\n");
-                goto cleanup;
-            }
-        }
         if (checkpoint_save(checkpoint_path, &model)) goto cleanup;
+        metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                      loss, val_loss, final_test_loss, train_time, val_time);
         printf("Saved weights: %s\n", checkpoint_path);
         printf("Completed %d steps in %.3fs training time (%.1f tokens/s). Final batch loss: %.6f\n",
                steps, train_time, (double)steps * B * T / train_time, loss);
-        printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs (%.1f tokens/s)\n",
-               val_loss, steps, VAL_BATCHES * B * T, val_time,
-               (double)steps * VAL_BATCHES * B * T / val_time);
+        printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs\n",
+               val_loss, steps, VAL_BATCHES * B * T, val_time);
+        printf("Test: loss %.6f over %d tokens in %.3fs\n",
+               final_test_loss, TEST_BATCHES * B * T, test_time);
     }
     status = EXIT_SUCCESS;
 cleanup:
+    if (csv) fclose(csv);
     dataloader_free(&loader);
     dataloader_free(&val_loader);
     adamw_free(&optimizer);

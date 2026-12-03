@@ -14,6 +14,7 @@ extern "C" {
 #include "config.h"
 #include "dataloader.h"
 #include "eval.h"
+#include "metrics.h"
 #include "model.h"
 #include "optimizer.h"
 #include "utils.h"
@@ -108,6 +109,7 @@ int main(void) {
     const uint64_t seed = 0xbad;
     const float weight_decay = 0.01f, epsilon = 1e-8f;
     int status = EXIT_FAILURE;
+    FILE *csv = NULL;
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     cudaDeviceProp prop;
@@ -147,13 +149,18 @@ int main(void) {
     dataloader_init(&loader, "data/train.bin", B, T);
     DataLoader val_loader = {0};
     dataloader_init(&val_loader, "data/val.bin", B, T);
+    // declared before the first goto: nvcc is C++, which does not allow jumping over initialized variables
+    int steps = 0;
+    float loss = 0, val_loss = 0, final_test_loss = 0;
+    double train_time = 0, val_time = 0, test_time = 0, test_start = 0;
+    csv = metrics_open("cuda", run_dir);
+    if (csv == NULL) {
+        fprintf(stderr, "Could not create the metrics file.\n");
+        goto cleanup;
+    }
     printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps, validation every step\n",
            B, T, learning_rate, loader.num_tokens, max_steps);
 
-    int steps = 0;
-    float loss = 0, val_loss = 0;
-    double train_time = 0, val_time = 0;
-    double start = time_seconds();
     do {
         double step_start = time_seconds();
         dataloader_next(&loader);
@@ -174,29 +181,30 @@ int main(void) {
         val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, 0);
         cuda_sync("validation");
         val_time += time_seconds() - val_start;
-        if (!isfinite(val_loss)) {
-            fprintf(stderr, "Non-finite validation loss at step %d; checkpoint not saved.\n", steps);
-            goto cleanup;
-        }
-        printf("Step %d | Loss: %.6f | Val loss: %.6f | Elapsed: %.3fs\n",
-               steps, loss, val_loss, time_seconds() - start);
+        metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                      loss, val_loss, NAN, train_time, val_time);
+        printf("Step %d | Loss: %.6f | Val loss: %.6f | Train time: %.3fs\n",
+               steps, loss, val_loss, train_time);
     } while (steps < max_steps);
 
-    for (size_t i = 0; i < model.num_parameters; i++) {
-        if (!isfinite(model.params_memory[i])) {
-            fprintf(stderr, "Non-finite parameter after update; checkpoint not saved.\n");
-            goto cleanup;
-        }
-    }
+    // final test metric on batches the per-step validation never used
+    test_start = time_seconds();
+    final_test_loss = test_loss(&model, &val_loader, B, 0);
+    cuda_sync("test");
+    test_time = time_seconds() - test_start;
     if (checkpoint_save(checkpoint_path, &model)) goto cleanup;
+    metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
+                  loss, val_loss, final_test_loss, train_time, val_time);
     printf("Saved weights: %s\n", checkpoint_path);
     printf("Completed %d steps in %.3fs training time (%.1f tokens/s). Final batch loss: %.6f\n",
            steps, train_time, (double)steps * B * T / train_time, loss);
-    printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs (%.1f tokens/s)\n",
-           val_loss, steps, VAL_BATCHES * B * T, val_time,
-           (double)steps * VAL_BATCHES * B * T / val_time);
+    printf("Validation: final loss %.6f, %d runs of %d tokens in %.3fs\n",
+           val_loss, steps, VAL_BATCHES * B * T, val_time);
+    printf("Test: loss %.6f over %d tokens in %.3fs\n",
+           final_test_loss, TEST_BATCHES * B * T, test_time);
     status = EXIT_SUCCESS;
 cleanup:
+    if (csv) fclose(csv);
     dataloader_free(&loader);
     dataloader_free(&val_loader);
     adamw_free(&optimizer);

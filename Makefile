@@ -17,7 +17,8 @@ SERIAL_SRCS = \
     src/cpu/crossentropy.c \
     src/dataloader.c \
     src/checkpoint.c \
-    src/eval.c
+    src/eval.c \
+    src/metrics.c
 
 MPI_SRCS = \
 	train/train_mpi.c \
@@ -33,7 +34,8 @@ MPI_SRCS = \
     src/cpu/crossentropy.c \
     src/dataloader.c \
     src/checkpoint.c \
-    src/eval.c
+    src/eval.c \
+    src/metrics.c
 
 GPU_SRCS = \
     src/model.c \
@@ -41,7 +43,8 @@ GPU_SRCS = \
     src/utils.c \
     src/dataloader.c \
     src/checkpoint.c \
-    src/eval.c
+    src/eval.c \
+    src/metrics.c
 
 
 
@@ -61,9 +64,13 @@ generate: sample/generate.c $(filter-out train/train_serial.c,$(SERIAL_SRCS))
 train_mpi: $(MPI_SRCS)
 	$(MPICC) $(CFLAGS) $(MPI_SRCS) -o train_mpi $(LDFLAGS)
 
+train_cuda: train/train_cuda.cu $(GPU_SRCS)
+	$(CC) $(CFLAGS) -c $(GPU_SRCS)
+	nvcc -O2 -Iinclude train/train_cuda.cu $(notdir $(GPU_SRCS:.c=.o)) -o train_cuda $(LDFLAGS)
+
 train_mpi_cuda: train/train_mpi_cuda.cu $(GPU_SRCS)
 	$(CC) $(CFLAGS) -c $(GPU_SRCS)
 	nvcc -O2 -Iinclude -ccbin mpicxx train/train_mpi_cuda.cu $(notdir $(GPU_SRCS:.c=.o)) -o train_mpi_cuda $(LDFLAGS)
 
 
-.PHONY: train_serial prep_data test_checkpoint generate train_mpi train_mpi_cuda
+.PHONY: train_serial prep_data test_checkpoint generate train_mpi train_cuda train_mpi_cuda

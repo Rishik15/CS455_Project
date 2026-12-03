@@ -3,3 +3,11 @@ data/*.bin
 build/
 checkpoints/
 .idea/
+/train_serial
+/train_mpi
+/train_cuda
+/train_mpi_cuda
+/generate
+/prep_data
+*.o
+.venv/
