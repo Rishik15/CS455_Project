@@ -12,6 +12,11 @@
  *   data/merges.bin   int32 n_merges, then per merge uint16 left, uint16 right.
  *                     Merge i makes id 97 + i. Needed to encode prompts.
  * The .bin token files are uint16 ids: EOS story EOS story ... story EOS.
+ *
+ * ./prep_data large [N] writes only data/train_large.bin, for the long training
+ * run: whole stories from the entire training file, or until N million ids.
+ * It trains the tokenizer on the same first TOKENIZER_CHARS characters, checks
+ * the result matches data/vocab.bin, and leaves the benchmark files untouched.
  * Build: gcc -std=c99 -O2 -Iinclude tools/prep_data.c tools/pretokenize.c
  *        tools/bpe_train.c src/utils.c -o prep_data
  */
@@ -28,6 +33,7 @@
 #define TRAIN_TEXT "data/TinyStories-train.txt"
 #define VAL_TEXT "data/TinyStories-valid.txt"
 #define TRAIN_FILE "data/train.bin"
+#define TRAIN_LARGE_FILE "data/train_large.bin"
 #define VAL_FILE "data/val.bin"
 #define VOCAB_FILE "data/vocab.bin"
 #define MERGES_FILE "data/merges.bin"
@@ -332,10 +338,63 @@ static void train_tokenizer(const StorySet *train, PieceTable *pieces, Bpe *bpe)
 }
 
 /*
- * main
- * Train the tokenizer, then encode and write everything.
+ * vocab_matches
+ * 1 if the vocab.bin at path holds exactly the tokens of bpe, else 0.
  */
-int main(void) {
+static int vocab_matches(const char *path, const Bpe *bpe) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return 0;
+    int32_t size;
+    int ok = fread(&size, sizeof(int32_t), 1, f) == 1 && size == bpe->vocab_size;
+    char text[256];
+    for (int id = 0; ok && id < bpe->vocab_size; id++) {
+        unsigned char len8;
+        const BpeToken *tok = &bpe->tokens[id];
+        ok = fread(&len8, 1, 1, f) == 1 && len8 == tok->len &&
+             fread(text, 1, len8, f) == len8 && memcmp(text, tok->text, len8) == 0;
+    }
+    fclose(f);
+    return ok;
+}
+
+/*
+ * prep_large
+ * Encodes the whole training file (or up to max_tokens ids) into
+ * data/train_large.bin with the same tokenizer as the benchmark files.
+ */
+static int prep_large(long max_tokens) {
+    StorySet train = load_stories(TRAIN_TEXT, -1);
+    PieceTable pieces;
+    Bpe bpe;
+    train_tokenizer(&train, &pieces, &bpe);
+    if (!vocab_matches(VOCAB_FILE, &bpe)) {
+        fprintf(stderr, "%s is missing or differs from this tokenizer; run ./prep_data first\n",
+                VOCAB_FILE);
+        exit(1);
+    }
+    write_stories(TRAIN_LARGE_FILE, &train, &pieces, &bpe, max_tokens);
+    bpe_free(&bpe);
+    piece_table_free(&pieces);
+    free(train.buffer);
+    free(train.stories);
+    return 0;
+}
+
+/*
+ * main
+ * Train the tokenizer, then encode and write everything. "large [N]" runs
+ * prep_large instead (see the top of this file).
+ */
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        char *end = NULL;
+        long millions = argc > 2 ? strtol(argv[2], &end, 10) : -1;
+        if (strcmp(argv[1], "large") != 0 || argc > 3 || (argc > 2 && (*end || millions < 1))) {
+            fprintf(stderr, "Usage: %s [large [million tokens]]\n", argv[0]);
+            return 1;
+        }
+        return prep_large(millions > 0 ? millions * 1000000L : -1);
+    }
     StorySet train = load_stories(TRAIN_TEXT, TRAIN_READ_BYTES);
     PieceTable pieces;
     Bpe bpe;

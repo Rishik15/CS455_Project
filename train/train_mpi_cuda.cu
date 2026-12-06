@@ -137,10 +137,85 @@ static int copy_file(const char *source, const char *destination) {
     return failed ? -1 : 0;
 }
 
+/*
+ * Training settings. The defaults are the benchmark run; command-line options
+ * change them for the long run (see usage below).
+ */
+typedef struct {
+    int batch;               // sequences per step, over all ranks
+    int seq_len;             // tokens per sequence
+    int steps;
+    int layers, channels, heads;
+    float lr;                // peak learning rate
+    float min_lr;            // learning rate at the end of the cosine decay
+    int warmup;              // steps of linear warmup
+    int val_every;
+    int ckpt_every;          // also save a checkpoint every this many steps; 0 = only at the end
+    const char *train_path;
+    const char *name;        // metrics folder and checkpoint folder prefix
+} Settings;
+
+static void usage(const char *prog) {
+    fprintf(stderr,
+            "Usage: %s [options]   (no options = the benchmark run)\n"
+            "  --steps N        training steps (500)\n"
+            "  --batch N        sequences per step over all ranks (32)\n"
+            "  --seq N          tokens per sequence (256)\n"
+            "  --layers N --channels N --heads N   model shape (6, 128, 4)\n"
+            "  --lr X           peak learning rate (0.001)\n"
+            "  --min-lr X       final learning rate of the cosine decay (same as --lr: constant)\n"
+            "  --warmup N       linear warmup steps (0)\n"
+            "  --val-every N    validate every N steps (%d)\n"
+            "  --ckpt-every N   also save a checkpoint every N steps (0: only at the end)\n"
+            "  --train PATH     training tokens (data/train.bin)\n"
+            "  --name NAME      metrics and checkpoint name (mpi-cuda)\n", prog, VAL_EVERY);
+}
+
+/* Reads the options into s. Returns 0, or -1 for a bad or unknown option. */
+static int parse_args(int argc, char **argv, Settings *s) {
+    Settings defaults = {32, 256, 500, 6, 128, 4, 0.001f, -1.0f, 0, VAL_EVERY, 0, "data/train.bin", "mpi-cuda"};
+    *s = defaults;
+    for (int i = 1; i < argc; i++) {
+        const char *opt = argv[i];
+        if (i + 1 >= argc) return -1;
+        const char *val = argv[++i];
+        char *end = NULL;
+        long n = strtol(val, &end, 10);
+        int is_int = *val && *end == 0 && n > 0 && n < 1000000000;
+        float x = strtof(val, &end);
+        int is_float = *val && *end == 0 && x > 0;
+        if (!strcmp(opt, "--steps") && is_int) s->steps = (int)n;
+        else if (!strcmp(opt, "--batch") && is_int) s->batch = (int)n;
+        else if (!strcmp(opt, "--seq") && is_int) s->seq_len = (int)n;
+        else if (!strcmp(opt, "--layers") && is_int) s->layers = (int)n;
+        else if (!strcmp(opt, "--channels") && is_int) s->channels = (int)n;
+        else if (!strcmp(opt, "--heads") && is_int) s->heads = (int)n;
+        else if (!strcmp(opt, "--lr") && is_float) s->lr = x;
+        else if (!strcmp(opt, "--min-lr") && is_float) s->min_lr = x;
+        else if (!strcmp(opt, "--warmup") && (is_int || !strcmp(val, "0"))) s->warmup = (int)n;
+        else if (!strcmp(opt, "--val-every") && is_int) s->val_every = (int)n;
+        else if (!strcmp(opt, "--ckpt-every") && (is_int || !strcmp(val, "0"))) s->ckpt_every = (int)n;
+        else if (!strcmp(opt, "--train")) s->train_path = val;
+        else if (!strcmp(opt, "--name") && strlen(val) < 40) s->name = val;
+        else return -1;
+    }
+    if (s->min_lr < 0) s->min_lr = s->lr;
+    return s->channels % s->heads == 0 && s->warmup < s->steps ? 0 : -1;
+}
+
+/*
+ * Learning rate for a step (counted from 1): linear warmup to s->lr over
+ * s->warmup steps, then cosine decay to s->min_lr at the last step. With the
+ * defaults (no warmup, min_lr == lr) this is exactly s->lr every step.
+ */
+static float learning_rate_at(const Settings *s, int step) {
+    if (step <= s->warmup) return s->lr * step / s->warmup;
+    float progress = (float)(step - s->warmup) / (s->steps - s->warmup);
+    return s->min_lr + 0.5f * (s->lr - s->min_lr) * (1.0f + cosf(3.14159265f * progress));
+}
+
 int main(int argc, char** argv) {
-    const int B = 32, T = 256;
-    const int max_steps = 500;
-    const float learning_rate = 0.001f;
+    Settings set;
     const uint64_t seed = 0xbad;
     const float weight_decay = 0.01f, epsilon = 1e-8f;
     int status = EXIT_FAILURE;
@@ -155,6 +230,20 @@ int main(int argc, char** argv) {
     MPI_Comm_rank(MPI_COMM_WORLD, &my_rank);
     MPI_Comm_size(MPI_COMM_WORLD, &num_procs);
     int exit_early = 0;
+
+    if (parse_args(argc, argv, &set) != 0) {
+        if (my_rank == MASTER) usage(argv[0]);
+        MPI_Finalize();
+        return EXIT_FAILURE;
+    }
+    const int B = set.batch, T = set.seq_len, max_steps = set.steps;
+    GPTConfig config = gpt_config_default();
+    // keep the default context (256) unless --seq asks for more: a smaller position table would
+    // draw different random starting weights, so short test runs would no longer match serial
+    if (T > config.max_seq_len) config.max_seq_len = T;
+    config.n_layers = set.layers;
+    config.channels = set.channels;
+    config.n_heads = set.heads;
 
     if (B%num_procs != 0) {
         if (my_rank == MASTER) {
@@ -190,11 +279,11 @@ int main(int argc, char** argv) {
 
     time_t started_at = time(NULL);
     struct tm local_start;
-    char run_dir[128], checkpoint_path[160], vocab_path[160], merges_path[160];
+    char run_dir[128], checkpoint_path[160], vocab_path[160], merges_path[160], run_format[96];
+    snprintf(run_format, sizeof(run_format), "checkpoints/%s-%%Y%%m%%d-%%H%%M%%S-XXXXXX", set.name);
     if (my_rank == MASTER) {
         if (started_at == (time_t)-1 || !localtime_r(&started_at, &local_start) ||
-            !strftime(run_dir, sizeof(run_dir),
-                      "checkpoints/mpi-cuda-%Y%m%d-%H%M%S-XXXXXX", &local_start)) {
+            !strftime(run_dir, sizeof(run_dir), run_format, &local_start)) {
             fprintf(stderr, "Could not determine the run start time.\n");
             exit_early = 1;
             goto early_exit;
@@ -214,7 +303,7 @@ int main(int argc, char** argv) {
             goto early_exit;
             }
         printf("Run directory: %s\n", run_dir);
-        csv = metrics_open("mpi-cuda", run_dir, num_procs);
+        csv = metrics_open(set.name, run_dir, num_procs);
         if (csv == NULL) {
             fprintf(stderr, "Could not create the metrics file.\n");
             exit_early = 1;
@@ -228,7 +317,7 @@ int main(int argc, char** argv) {
         }
 
     GPT model = {0};
-    gpt_build(&model, gpt_config_default(), local_B, T, seed);
+    gpt_build(&model, config, local_B, T, seed);
     if (my_rank == MASTER) {gpt_print_summary(&model);}
     // every rank builds the same weights from the seed, but box2's math library differs from the
     // other nodes', so use rank 0's weights everywhere to be sure all ranks start identical
@@ -237,12 +326,18 @@ int main(int argc, char** argv) {
     AdamW optimizer = {0};
     adamw_init(&optimizer, model.num_parameters, weight_decay, epsilon);
     DataLoader loader = {0};
-    dataloader_init(&loader, "data/train.bin", local_B, T);
+    dataloader_init(&loader, set.train_path, local_B, T);
     DataLoader val_loader = {0};
     dataloader_init(&val_loader, "data/val.bin", local_B, T);
     if (my_rank==MASTER) {
         printf("Training: B=%d T=%d lr=%g tokens=%zu budget=%d steps, validation every %d steps\n",
-               B, T, learning_rate, loader.num_tokens, max_steps, VAL_EVERY);
+               B, T, set.lr, loader.num_tokens, max_steps, set.val_every);
+        if (set.warmup > 0 || set.min_lr != set.lr) {
+            printf("Learning rate: warmup %d steps to %g, cosine decay to %g\n",
+                   set.warmup, set.lr, set.min_lr);
+        }
+        printf("Training data: %s (%.1f passes over it in this run)\n", set.train_path,
+               (double)max_steps * B * T / loader.num_tokens);
     }
 
     // declared before the first goto: nvcc is C++, which does not allow jumping over initialized variables
@@ -288,16 +383,23 @@ int main(int argc, char** argv) {
         for (size_t i=0; i<model.num_parameters; i++) {grads_host[i] /= num_procs;}
         check(cudaMemcpy(model.grads_memory, grads_host, model.num_parameters * sizeof(float),
                          cudaMemcpyHostToDevice), "copy gradients to GPU");
-        adamw_update(&optimizer, model.grads_memory, model.params_memory, learning_rate);
+        adamw_update(&optimizer, model.grads_memory, model.params_memory, learning_rate_at(&set, steps + 1));
         cuda_sync("update");  // wait for the GPU before reading the clock
         steps++;
         train_time += time_seconds() - step_start;
 
-        // validate every VAL_EVERY steps and after the last step. steps is the same on every
+        // periodic checkpoint for long runs, rank 0 only and outside the timed part. A failed
+        // save only warns: jumping to cleanup on rank 0 alone would leave the others waiting.
+        if (my_rank == MASTER && set.ckpt_every > 0 && steps % set.ckpt_every == 0) {
+            if (save_checkpoint(checkpoint_path, &model) == 0) printf("Saved weights: %s\n", checkpoint_path);
+            else fprintf(stderr, "Could not save the checkpoint at step %d; continuing.\n", steps);
+        }
+
+        // validate every set.val_every steps and after the last step. steps is the same on every
         // rank, so all ranks take this branch together. Each rank evaluates its share of the
         // same batches serial uses.
         val_loss = NAN;
-        if (steps % VAL_EVERY == 0 || steps == max_steps) {
+        if (steps % set.val_every == 0 || steps == max_steps) {
             MPI_Barrier(MPI_COMM_WORLD);
             double val_start = time_seconds();
             local_val_loss = eval_loss(&model, &val_loader, VAL_BATCHES, B, my_rank);
@@ -311,9 +413,10 @@ int main(int argc, char** argv) {
         if (my_rank == MASTER) {
             metrics_write(csv, steps, (double)steps * B * T, loader.num_tokens,
                           loss, val_loss, NAN, train_time, val_time);
+            double eta = (train_time + val_time) / steps * (max_steps - steps) / 60.0;
             printf("Step %d | Loss: %.6f | Train time: %.3fs", steps, loss, train_time);
             if (!isnan(val_loss)) printf(" | Val loss: %.6f", val_loss);
-            printf("\n");
+            printf(" | ETA: %.0f min\n", eta);
         }
     } while (steps < max_steps);
 
