@@ -97,6 +97,22 @@ Order: headers, `src/`, `src/cpu/` in forward-pass order, then `tools/`.
 - `src/cuda/optimizer.cu` is AdamW as a kernel, with the same API and math as `src/optimizer.c`. The CUDA builds use it instead of `src/optimizer.c`.
 - Checkpoints copy the weights to the host first. MPI+CUDA copies the gradients to pinned host memory for `MPI_Allreduce` (Open MPI here is not CUDA-aware) and back.
 
+### `src/cuda/matmul.cu` (tiled)
+
+- **Purpose:** the GPU linear layer, the same math as `src/cpu/matmul.c`. Matmuls are about 90% of the compute.
+- **How it works:** one kernel, `matmul_tiled_kernel`, computes all three products (forward `out = inp @ weight^T + bias`, `dinp += dout @ weight`, `dweight += dout^T @ inp`). Each 16x16 block of threads computes a 16x16 tile of the output; at each step along the shared dimension the block loads a 16x16 tile of each input into shared memory once and all 256 threads reuse it, so each value is read from global memory 16x less often than in the old one-thread-per-output kernels. Transposed inputs only change the strides passed in. `dbias` is a separate column-sum kernel.
+- **Details that matter:**
+  - Tiles are loaded so neighbouring threads read neighbouring addresses (coalesced), whichever dimension is contiguous; the shared arrays have one extra column to avoid bank conflicts.
+  - No thread returns early, because every thread must reach both `__syncthreads()` in each step.
+  - No atomics, so the matmuls are deterministic. The naive version's benchmark results are at commit `ca5b226`.
+  - Checked in an emulator against a double-precision reference on 7 shapes (including non-multiples of 16 and the 128 x 4096 output layer): as accurate as plain float32. Training with it matches serial step for step.
+
+### Large-run options (`train/train_mpi_cuda.cu`)
+
+- With no options the trainer runs the benchmark. Options set the model shape (`--layers`, `--channels`, `--heads`), `--batch`, `--seq`, `--steps`, the learning rate (`--lr`, `--min-lr`, `--warmup`: linear warmup, then cosine decay to `--min-lr`), `--val-every`, `--ckpt-every` (periodic checkpoints for long runs), `--train` (token file) and `--name` (metrics and checkpoint folder). `--help`-style usage is printed for any bad option.
+- `--seq` only sets the sequence length of a batch; the model's context stays 256 unless `--seq` is larger. A smaller context would draw different random starting weights, so short test runs (e.g. `--batch 8 --seq 64 --steps 6`) would no longer match serial.
+- The step line shows an ETA. A failed periodic checkpoint only warns, since a rank-0-only jump to cleanup would leave the other ranks waiting.
+
 ### `include/model.h`
 
 - **Purpose:** the `GPT` object and its API.
@@ -374,6 +390,7 @@ backward: dlogits[i,v] += (probs[i,v] - (v == target[i])) / (B*T)
 - **Purpose:** offline data prep, run once from the repo root. The `main` that ties `pretokenize` and `bpe_train` together. Background: [05-bpe.md](05-bpe.md).
 - **Reads:** the first 25 MiB of `data/TinyStories-train.txt` (`TRAIN_READ_BYTES`) and all of `data/TinyStories-valid.txt`.
 - **Writes:** `data/train.bin`, `data/val.bin`, `data/vocab.bin`, `data/merges.bin`. The formats are in the file's header comment and in [05-bpe.md](05-bpe.md#output-files).
+- **Large mode:** `./prep_data large [N]` writes only `data/train_large.bin` from the whole training file (about 457.5M tokens, 915 MB, ~20 s), or up to N million tokens. It trains the tokenizer on the same first 20M characters, refuses to continue unless the result matches `data/vocab.bin`, and leaves the benchmark files alone. `train.bin` is an exact prefix of `train_large.bin`.
 - **Steps:**
   1. splits stories on `<|endoftext|>` (`SEP`) and trims whitespace; empty stories are skipped;
   2. drops stories containing a character with no token id (anything outside 32-126 other than `'\n'`);
