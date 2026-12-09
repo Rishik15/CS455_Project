@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 548" role="img" aria-label="Model architecture: tokens, encoder, six blocks of LayerNorm, QKV matmul, attention, projection matmul, residual, LayerNorm, MLP up matmul, GELU, MLP down matmul, residual, then final LayerNorm and logits matmul" font-family="Inter, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto"><path d="M1 1 L9 5 L1 9 z" fill="context-stroke"/></marker></defs>
+<rect width="1280" height="548" fill="#fff"/>
+<rect x="64" y="24" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="159.0" y="51" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">tokens</text>
+<text x="159.0" y="71" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">int ids [B, T]</text>
+<rect x="294" y="24" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="389.0" y="51" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">encoder_forward</text>
+<text x="389.0" y="71" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">wte[token] + wpe[t]</text>
+<path d="M254 56 H294" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<path d="M389 88 V108 H159 V176" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="40" y="124" width="1200" height="292" rx="12" fill="none" stroke="#8b93a1" stroke-width="1.25" stroke-dasharray="6 5"/>
+<text x="64" y="148" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Block x 6</text>
+<rect x="64" y="176" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="159.0" y="203" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">layernorm_forward</text>
+<text x="159.0" y="223" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">ln1: normalize each token</text>
+<rect x="64" y="320" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="159.0" y="347" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">layernorm_forward</text>
+<text x="159.0" y="367" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">ln2: normalize each token</text>
+<path d="M254 208 H294" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<path d="M254 352 H294" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="294" y="176" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="389.0" y="203" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">matmul_forward</text>
+<text x="389.0" y="223" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">qkv: C to 3C</text>
+<rect x="294" y="320" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="389.0" y="347" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">matmul_forward</text>
+<text x="389.0" y="367" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">fc (MLP up): C to 4C</text>
+<path d="M484 208 H524" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<path d="M484 352 H524" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="524" y="176" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="619.0" y="203" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">attention_forward</text>
+<text x="619.0" y="223" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">causal, 4 heads</text>
+<rect x="524" y="320" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="619.0" y="347" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">gelu_forward</text>
+<text x="619.0" y="367" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">tanh approximation</text>
+<path d="M714 208 H754" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<path d="M714 352 H754" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="754" y="176" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="849.0" y="203" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">matmul_forward</text>
+<text x="849.0" y="223" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">attproj: C to C</text>
+<rect x="754" y="320" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="849.0" y="347" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">matmul_forward</text>
+<text x="849.0" y="367" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">fcproj (MLP down): 4C to C</text>
+<path d="M944 208 H984" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<path d="M944 352 H984" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="984" y="176" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="1079.0" y="203" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">residual_forward</text>
+<text x="1079.0" y="223" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">x + attention branch</text>
+<rect x="984" y="320" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="1079.0" y="347" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">residual_forward</text>
+<text x="1079.0" y="367" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">residual2 + MLP branch</text>
+<path d="M1079 240 V272 H159 V320" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<circle cx="159" cy="160" r="3" fill="#1f6f6b"/>
+<path d="M159 160 H1079 V176" stroke="#1f6f6b" stroke-width="1.5" fill="none" stroke-dasharray="5 4" marker-end="url(#ar)"/>
+<text x="619.0" y="152" font-size="12" font-weight="600" fill="#1f6f6b" text-anchor="middle">skip</text>
+<circle cx="159" cy="304" r="3" fill="#1f6f6b"/>
+<path d="M159 304 H1079 V320" stroke="#1f6f6b" stroke-width="1.5" fill="none" stroke-dasharray="5 4" marker-end="url(#ar)"/>
+<text x="619.0" y="296" font-size="12" font-weight="600" fill="#1f6f6b" text-anchor="middle">skip</text>
+<rect x="64" y="456" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="159.0" y="483" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">layernorm_forward</text>
+<text x="159.0" y="503" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">lnf: final normalize</text>
+<rect x="294" y="456" width="190" height="64" rx="8" fill="#f5f6f8" stroke="#8b93a1" stroke-width="1.25"/>
+<text x="389.0" y="483" font-size="13" font-weight="700" fill="#1c2430" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">matmul_forward</text>
+<text x="389.0" y="503" font-size="11.5" font-weight="400" fill="#5b6472" text-anchor="middle">logits: C to V, uses wte</text>
+<path d="M1079 384 V436 H159 V456" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<path d="M254 488 H294" stroke="#4a5260" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+</svg>

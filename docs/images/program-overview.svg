@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 730" role="img" aria-label="Program overview: TinyStories goes through data prep (clean, BPE tokenizer, encode), then one of four versions (serial, MPI, CUDA, MPI plus CUDA) runs the training loop of load batch, forward pass, loss, backward pass, gradient sync and AdamW update, ending in test loss, checkpoint, metrics and plots" font-family="Inter, system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" orient="auto"><path d="M1 1 L9 5 L1 9 z" fill="context-stroke"/></marker></defs>
+<rect width="1280" height="730" fill="#fff"/>
+<rect x="40" y="24" width="1200" height="124" rx="12" fill="#f5f6f8" stroke="#cfd4dc" stroke-width="1"/>
+<text x="64" y="50" font-size="13" font-weight="650" fill="#1c2430" text-anchor="start">Data Prep</text>
+<rect x="64" y="64" width="240" height="68" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="80" y="88" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Dataset</text>
+<text x="80" y="106" font-size="12" font-weight="400" fill="#667080" text-anchor="start">TinyStories</text>
+<text x="80" y="122" font-size="11" font-weight="400" fill="#667080" text-anchor="start">train and valid text</text>
+<path d="M304 98 L364 98" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="364" y="64" width="240" height="68" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="380" y="88" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Clean and split</text>
+<text x="380" y="106" font-size="12" font-weight="400" fill="#667080" text-anchor="start">keep clean ASCII stories</text>
+<text x="380" y="122" font-size="11" font-weight="400" fill="#667080" text-anchor="start">split into word pieces</text>
+<path d="M604 98 L664 98" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="664" y="64" width="240" height="68" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="680" y="88" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">BPE tokenizer</text>
+<text x="680" y="106" font-size="12" font-weight="400" fill="#667080" text-anchor="start">merge frequent pairs</text>
+<text x="680" y="122" font-size="11" font-weight="400" fill="#1c2430" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">vocab.bin, merges.bin</text>
+<path d="M904 98 L964 98" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="964" y="64" width="240" height="68" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="980" y="88" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Encode</text>
+<text x="980" y="106" font-size="12" font-weight="400" fill="#667080" text-anchor="start">stories to token ids</text>
+<text x="980" y="122" font-size="11" font-weight="400" fill="#1c2430" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">train.bin, val.bin</text>
+<path d="M640 148 L640 196" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="480" y="198" width="320" height="128" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="500" y="226" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Choose one version</text>
+<text x="500" y="252" font-size="13" font-weight="400" fill="#667080" text-anchor="start">•  Serial</text>
+<text x="500" y="272" font-size="13" font-weight="400" fill="#667080" text-anchor="start">•  MPI</text>
+<text x="500" y="292" font-size="13" font-weight="400" fill="#667080" text-anchor="start">•  CUDA</text>
+<text x="500" y="312" font-size="13" font-weight="400" fill="#667080" text-anchor="start">•  MPI + CUDA</text>
+<path d="M640 326 L640 364" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="40" y="366" width="1200" height="244" rx="12" fill="#f5f6f8" stroke="#cfd4dc" stroke-width="1"/>
+<text x="64" y="392" font-size="13" font-weight="650" fill="#1c2430" text-anchor="start">Training Loop</text>
+<rect x="72" y="444" width="152" height="72" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="88" y="470" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Data loader</text>
+<text x="88" y="490" font-size="12" font-weight="400" fill="#667080" text-anchor="start">tokens</text>
+<path d="M224 480 L268 480" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<text x="76" y="542" font-size="11" font-weight="400" fill="#667080" text-anchor="start">next 32 x 256 tokens</text>
+<text x="76" y="558" font-size="11" font-weight="400" fill="#667080" text-anchor="start">inputs and targets</text>
+<text x="76" y="574" font-size="11" font-weight="400" fill="#667080" text-anchor="start">MPI: own slice only</text>
+<rect x="268" y="444" width="152" height="72" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="284" y="470" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Forward pass</text>
+<text x="284" y="490" font-size="12" font-weight="400" fill="#667080" text-anchor="start">logits</text>
+<path d="M420 480 L464 480" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<text x="272" y="542" font-size="11" font-weight="400" fill="#667080" text-anchor="start">embedding, 6 blocks,</text>
+<text x="272" y="558" font-size="11" font-weight="400" fill="#667080" text-anchor="start">final norm, logits</text>
+<rect x="464" y="444" width="152" height="72" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="480" y="470" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Loss</text>
+<text x="480" y="490" font-size="12" font-weight="400" fill="#667080" text-anchor="start">one number</text>
+<path d="M616 480 L660 480" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<text x="468" y="542" font-size="11" font-weight="400" fill="#667080" text-anchor="start">cross-entropy over</text>
+<text x="468" y="558" font-size="11" font-weight="400" fill="#667080" text-anchor="start">4096 token ids</text>
+<rect x="660" y="444" width="152" height="72" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="676" y="470" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Backward pass</text>
+<text x="676" y="490" font-size="12" font-weight="400" fill="#667080" text-anchor="start">gradients</text>
+<path d="M812 480 L856 480" stroke="#1f6f6b" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<text x="664" y="542" font-size="11" font-weight="400" fill="#667080" text-anchor="start">same ops, reversed</text>
+<rect x="856" y="444" width="152" height="72" rx="8" fill="#fff" stroke="#1f6f6b" stroke-width="1" stroke-dasharray="5 4"/>
+<text x="872" y="470" font-size="14" font-weight="650" fill="#1f6f6b" text-anchor="start">Sync gradients</text>
+<text x="872" y="490" font-size="12" font-weight="400" fill="#667080" text-anchor="start">averaged gradients</text>
+<path d="M1008 480 L1052 480" stroke="#1f6f6b" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<text x="860" y="542" font-size="11" font-weight="400" fill="#667080" text-anchor="start">MPI versions only:</text>
+<text x="860" y="558" font-size="11" font-weight="400" fill="#667080" text-anchor="start">Allreduce, then</text>
+<text x="860" y="574" font-size="11" font-weight="400" fill="#667080" text-anchor="start">divide by ranks</text>
+<rect x="1052" y="444" width="152" height="72" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="1068" y="470" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">AdamW update</text>
+<text x="1068" y="490" font-size="12" font-weight="400" fill="#667080" text-anchor="start">new weights</text>
+<text x="1056" y="542" font-size="11" font-weight="400" fill="#667080" text-anchor="start">updates every weight</text>
+<text x="1056" y="558" font-size="11" font-weight="400" fill="#667080" text-anchor="start">learning rate 0.001</text>
+<path d="M1128 444 V424 H148 V440" stroke="#1f6f6b" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<text x="638.0" y="414" font-size="12" font-weight="600" fill="#1f6f6b" text-anchor="middle">repeat for 500 steps, validate every 50 steps</text>
+<path d="M640 610 L640 648" stroke="#cfd4dc" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<rect x="40" y="650" width="1200" height="56" rx="8" fill="#fff" stroke="#cfd4dc" stroke-width="1"/>
+<text x="64" y="684" font-size="14" font-weight="650" fill="#1c2430" text-anchor="start">Results</text>
+<text x="140" y="684" font-size="12" font-weight="400" fill="#667080" text-anchor="start">test loss on 20 held-out batches, checkpoint, metrics CSV, plots</text>
+</svg>
